@@ -17,6 +17,7 @@ namespace raven {
 class NativePaths {
 public:
 	explicit NativePaths(const NativePrefix &prefix);
+	const NativePrefix &native_prefix() const { return prefix; }
 	const std::u16string &current() const { return directory; }
 	// The directory must exist; the stored form is a full path without a trailing separator (except for roots).
 	bool set_current(std::u16string_view path);
