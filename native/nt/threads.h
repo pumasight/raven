@@ -251,6 +251,10 @@ public:
 	// wait's result, WAIT_TIMEOUT when it was not granted by `wake`, or raven_wait_unlined when it cannot wait that way: with a host
 	// thread for each guest thread (see wait_outside), on the kernel's objects, or inside another such wait of the same thread.
 	uint32_t wait_in_line(const std::vector<uint32_t> &table, bool all, bool alertable, std::optional<std::chrono::steady_clock::time_point> wake);
+	// Names the table's objects `self` goes to wait outside for, until it withdraws them. A setter reads them under the gate (see
+	// hand_over_to), so they change only there.
+	void announce(GuestThread &self, std::span<const uint32_t> objects);
+	void withdraw(GuestThread &self);
 	// The object of the process's table of waits that is set when `thread` ends.
 	static uint32_t end_object(GuestThread &thread);
 	// Queues an APC to a thread, which ends its alertable wait.
@@ -270,10 +274,18 @@ public:
 	bool yield();
 	// Runs a thread whose wait the running one has just ended, as setting an event does; false when no waiting thread became ready.
 	bool hand_over();
-	// The same with a host thread for each guest thread: the threads waiting outside for `object` of the process's table (0 for none),
-	// which setting it may have woken, and those waiting in the runtime whose wait now holds, take their turn before the setter goes on, until each calls again, waits again or ends (a few milliseconds at
-	// most). False when no thread was waiting for it.
-	bool hand_over_to(uint32_t object);
+	// A thread that waits outside, as it stood before the object it waits for was set.
+	struct Waiter {
+		GuestThread *thread;
+		uint64_t turns, waits;
+	};
+	// The threads waiting outside for `object` of the process's table (none for 0). It is asked before the object is set: one the set
+	// wakes may have left its wait before the setter could look, and has still to run before the setter goes on.
+	std::vector<Waiter> waiting_for(uint32_t object);
+	// The same as hand_over with a host thread for each guest thread: those that waited for what was set, which setting it may have
+	// woken, and those waiting in the runtime whose wait now holds, take their turn before the setter goes on, until each calls again,
+	// waits again or ends (a few milliseconds at most). False when no thread was waiting for it.
+	bool hand_over_to(const std::vector<Waiter> &waited);
 	// How many threads wait outside for objects of the process's table, so that a set nobody waits for looks no further.
 	std::atomic<int> table_waiters{0};
 	// Moves on each time a thread takes its turn, goes to wait outside or ends; a setter handing over sleeps on it instead of keeping

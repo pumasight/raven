@@ -224,6 +224,13 @@ std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t para
 	const auto range = memory.allocate(0, size + 4096, 0x2000, 1);
 	if (range.status)
 		throw std::runtime_error("native guest thread stack allocation failed");
+	// The host maps the stack as well: a call's arguments, results and return address are mostly there.
+	try {
+		process.share_memory(range.address, size + 4096);
+	} catch (...) {
+		memory.free(range.address, 0, 0x8000);
+		throw;
+	}
 	const uint64_t commit = std::min<uint64_t>(size, 64 * 1024), top = range.address + 4096 + size;
 	if (memory.allocate(top - commit, commit, 0x1000, 4).status) {
 		memory.free(range.address, 0, 0x8000);
@@ -957,7 +964,20 @@ static bool runnable(pid_t host, pid_t task)
 	return false;
 }
 
-bool NativeThreads::hand_over_to(uint32_t object)
+std::vector<NativeThreads::Waiter> NativeThreads::waiting_for(uint32_t object)
+{
+	std::vector<Waiter> found;
+	if (!object || table_waiters.load(std::memory_order_acquire) <= 0)
+		return found;
+	std::lock_guard lock(gate);
+	for (const auto &thread : threads)
+		if (thread.get() != running && thread->outside && thread->state == GuestThread::State::waiting &&
+			std::find(thread->waits_on.begin(), thread->waits_on.end(), object) != thread->waits_on.end())
+			found.push_back({thread.get(), thread->turns.load(std::memory_order_relaxed), thread->waits.load(std::memory_order_acquire)});
+	return found;
+}
+
+bool NativeThreads::hand_over_to(const std::vector<Waiter> &waited)
 {
 	if (!threaded || tearing_down || !running)
 		return false;
@@ -976,13 +996,8 @@ bool NativeThreads::hand_over_to(uint32_t object)
 	};
 	std::vector<Woken> waiting;
 	const auto started = std::chrono::steady_clock::now();
-	if (object && table_waiters.load(std::memory_order_acquire) > 0) {
-		std::lock_guard lock(gate);
-		for (const auto &thread : threads)
-			if (thread.get() != &me && thread->outside && thread->state == GuestThread::State::waiting &&
-				std::find(thread->waits_on.begin(), thread->waits_on.end(), object) != thread->waits_on.end())
-				waiting.push_back({thread.get(), thread->turns.load(std::memory_order_relaxed), started, thread->waits.load(std::memory_order_acquire)});
-	}
+	for (const auto &[thread, turns, waits] : waited)
+		waiting.push_back({thread, turns, started, waits});
 	// The waits that block in the runtime (those of a 32-bit guest, or on objects outside the table) are looked at as the serial
 	// hand_over does, with the turn still held.
 	for (const auto &thread : threads)
@@ -1232,6 +1247,27 @@ void NativeThreads::install(GuestThread &me)
 	check_pending();
 }
 
+void NativeThreads::announce(GuestThread &self, std::span<const uint32_t> objects)
+{
+	{
+		std::lock_guard lock(gate);
+		self.waits_on.assign(objects.begin(), objects.end());
+	}
+	table_waiters.fetch_add(1, std::memory_order_release);
+	for (const uint32_t object : objects)
+		table_waited[object % table_waited.size()].fetch_add(1, std::memory_order_acq_rel);
+}
+
+void NativeThreads::withdraw(GuestThread &self)
+{
+	// Only its own thread changes waits_on, so it reads them without the gate.
+	for (const uint32_t object : self.waits_on)
+		table_waited[object % table_waited.size()].fetch_sub(1, std::memory_order_release);
+	table_waiters.fetch_sub(1, std::memory_order_release);
+	std::lock_guard lock(gate);
+	self.waits_on.clear();
+}
+
 std::optional<uint32_t> NativeThreads::wait_beside(std::span<const uint32_t> objects, bool all, uint32_t milliseconds)
 {
 	GuestThread *const me = parked_here;
@@ -1262,10 +1298,7 @@ std::optional<uint32_t> NativeThreads::wait_beside(std::span<const uint32_t> obj
 		me->state = GuestThread::State::waiting;
 		me->waits.fetch_add(1, std::memory_order_release);
 	}
-	me->waits_on.assign(objects.begin(), objects.end());
-	table_waiters.fetch_add(1, std::memory_order_release);
-	for (const uint32_t object : objects)
-		table_waited[object % table_waited.size()].fetch_add(1, std::memory_order_acq_rel);
+	announce(*me, objects);
 	// Going to wait counts as a move, as for a wait outside; waking does not, so a setter handing over waits for the guest to go on.
 	moved();
 	uint32_t result = raven_wait_interrupted;
@@ -1283,10 +1316,7 @@ std::optional<uint32_t> NativeThreads::wait_beside(std::span<const uint32_t> obj
 		if (me->unwinding || me->state == GuestThread::State::done)
 			break;
 	}
-	for (const uint32_t object : objects)
-		table_waited[object % table_waited.size()].fetch_sub(1, std::memory_order_release);
-	table_waiters.fetch_sub(1, std::memory_order_release);
-	me->waits_on.clear();
+	withdraw(*me);
 	{
 		std::lock_guard lock(gate);
 		me->outside = false;
