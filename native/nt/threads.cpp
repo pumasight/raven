@@ -119,8 +119,10 @@ NativeThreads::~NativeThreads()
 {
 	if (std::getenv("RAVEN_TRACE_WAITS"))
 		std::fprintf(stderr,
-			"waits: conditions looked at %llu times\nwaits: processor times read %llu times\nwaits: stops seen late %llu times\n",
-			(unsigned long long)condition_looks.load(), (unsigned long long)processor_times.load(), (unsigned long long)late_stops.load());
+			"waits: conditions looked at %llu times\nwaits: processor times read %llu times\nwaits: stops seen late %llu times\n"
+			"waits: runtime nudged %llu times\n",
+			(unsigned long long)condition_looks.load(), (unsigned long long)processor_times.load(), (unsigned long long)late_stops.load(),
+			(unsigned long long)nudges.load());
 	if (shared_change_listener == wake)
 		shared_change_listener = -1;
 	process.set_time_slicing(std::chrono::milliseconds(0), nullptr, nullptr);
@@ -699,6 +701,7 @@ void NativeThreads::watch_added(int descriptor, short events)
 
 void NativeThreads::nudge()
 {
+	nudges.fetch_add(1, std::memory_order_relaxed);
 	const uint64_t one = 1;
 	[[maybe_unused]] const auto written = ::write(wake, &one, sizeof one);
 }

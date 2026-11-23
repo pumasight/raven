@@ -3885,6 +3885,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         set_tests_properties(native_event_handover_x64 PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
             FAIL_REGULAR_EXPRESSION "processor times read [0-9][0-9][0-9][0-9]+ times"
             ENVIRONMENT "RAVEN_TRACE_WAITS=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/event-handover-prefix")
+        # A set whose waiter sleeps outside the runtime wakes that thread alone: the runtime, where nobody waits, is left asleep.
+        add_test(NAME native_event_nudges_x64 COMMAND raven --run-process --execution=native --timeout-ms=60000
+            ${CMAKE_CURRENT_BINARY_DIR}/event-pingpong.exe)
+        set_tests_properties(native_event_nudges_x64 PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "runtime nudged [0-9]+ times"
+            FAIL_REGULAR_EXPRESSION "runtime nudged [0-9][0-9][0-9]+ times"
+            ENVIRONMENT "RAVEN_TRACE_WAITS=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/event-nudges-prefix")
         # With more than one processor a set that wakes a waiting thread needs no turn, so the round trips' sets are answered beside it.
         add_test(NAME native_event_set_beside_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
             $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/event-pingpong.exe --always SetEvent)
