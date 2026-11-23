@@ -3342,11 +3342,12 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				return std::nullopt;
 			// An event outside the table (one shared with other processes) has its waiters on its word or in the runtime. One a thread
 			// waits for outside the runtime is set here too unless the process has one processor, where the turn hands over to the thread.
+			// The set itself wakes a thread waiting outside; the runtime is woken only for the threads waiting in it, as for a mutex.
 			const uint32_t object = event->table_object();
 			if ((object && NativeThreads::one_processor() && !threads.quiet_for(object)) || event->set_state(found->second == EventCall::set) < 0)
 				return std::nullopt;
 			threads.signaled();
-			if (threads.waiting_in_runtime() || (object && !threads.quiet_for(object)))
+			if (threads.waiting_in_runtime())
 				threads.nudge();
 			return 1;
 		});
